@@ -14,10 +14,15 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
-      - name: Set up Gradle
+      - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
-          version: 8.9
+          cache: false
+      - name: Install Gradle 8.9 (AGP 8.2.x compatible)
+        run: |
+          curl -fsSL -o /tmp/gradle-8.9-bin.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
+          unzip -q /tmp/gradle-8.9-bin.zip -d /opt/gradle-dist
+          echo "/opt/gradle-dist/gradle-8.9/bin" >> "$GITHUB_PATH"
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon
         env:
