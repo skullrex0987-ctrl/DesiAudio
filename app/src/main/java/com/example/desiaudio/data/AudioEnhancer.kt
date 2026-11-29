@@ -102,8 +102,12 @@ class AudioEnhancer(private val context: Context) {
             var inputDone = false
             var endOfStream = false
             val inBytes = ByteBuffer.allocateDirect(65536)
+            val deadline = System.currentTimeMillis() + 120_000L // 2-minute safety cap
 
             while (!endOfStream) {
+                if (System.currentTimeMillis() > deadline) {
+                    throw IllegalStateException("Decoding timed out — file may be corrupted")
+                }
                 // Feed compressed input
                 if (!inputDone) {
                     val inIndex = decoder.dequeueInputBuffer(10_000)
@@ -120,6 +124,9 @@ class AudioEnhancer(private val context: Context) {
                                 inBytes.limit(size)
                                 inputBuffer.put(inBytes)
                                 decoder.queueInputBuffer(inIndex, 0, size, extractor.sampleTime, 0)
+                                // Move to the next sample — without this, readSampleData()
+                                // returns the same packet forever and we never reach EOS.
+                                extractor.advance()
                             }
                         } else {
                             decoder.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
