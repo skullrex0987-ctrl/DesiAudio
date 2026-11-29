@@ -16,6 +16,7 @@ import com.example.desiaudio.viewmodel.AudioUpscaleViewModel
 @Composable
 fun ConversionPanel(viewModel: AudioUpscaleViewModel, onPlayRequest: (String) -> Unit) {
     val uiState by viewModel.uiState.collectAsState()
+    val progress by viewModel.progress.collectAsState()
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let { viewModel.onFileSelected(it) }
         // File picker hands us a content:// URI; the ViewModel copies it to cache.
@@ -72,6 +73,22 @@ fun ConversionPanel(viewModel: AudioUpscaleViewModel, onPlayRequest: (String) ->
             } else {
                 Text("Start Enhancement")
             }
+        }
+
+        // Progress bar — visible while converting
+        if (uiState.isConverting) {
+            Spacer(Modifier.height(24.dp))
+            Text(
+                text = "Enhancing audio… $progress%",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { progress / 100f },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+            )
         }
 
         uiState.errorMessage?.let { msg ->

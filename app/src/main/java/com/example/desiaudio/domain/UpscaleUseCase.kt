@@ -13,30 +13,35 @@ class UpscaleUseCase(
     private val context: Context? = null
 ) {
 
-    suspend fun upscale(inputPath: String?, quality: String): AudioFile? = withContext(Dispatchers.IO) {
+    suspend fun upscale(
+        inputPath: String?,
+        quality: String,
+        onProgress: (Int) -> Unit = {}
+    ): AudioFile? = withContext(Dispatchers.IO) {
         if (inputPath == null) return@withContext null
 
         return@withContext when (quality) {
-            "48kHz/24bit" -> audioEnhancer.enhanceAudio(inputPath, 48000, 24)
-            "96kHz/24bit" -> audioEnhancer.enhanceAudio(inputPath, 96000, 24)
-            "192kHz/24bit" -> audioEnhancer.enhanceAudio(inputPath, 192000, 24)
-            "AI Enhanced" -> audioEnhancer.aiEnhanceAudio(inputPath)
-            else -> audioEnhancer.enhanceAudio(inputPath, 48000, 16)
+            "48kHz/24bit" -> audioEnhancer.enhanceAudio(inputPath, 48000, 24, onProgress)
+            "96kHz/24bit" -> audioEnhancer.enhanceAudio(inputPath, 96000, 24, onProgress)
+            "192kHz/24bit" -> audioEnhancer.enhanceAudio(inputPath, 192000, 24, onProgress)
+            "AI Enhanced" -> audioEnhancer.aiEnhanceAudio(inputPath, onProgress)
+            else -> audioEnhancer.enhanceAudio(inputPath, 48000, 16, onProgress)
         }
     }
 
-    suspend fun upscaleFromUri(uri: Uri, quality: String): AudioFile? = withContext(Dispatchers.IO) {
-        if (uri == null) return@withContext null
-
-        // Copy URI to a temp file and process
+    suspend fun upscaleFromUri(
+        uri: Uri,
+        quality: String,
+        onProgress: (Int) -> Unit = {}
+    ): AudioFile? = withContext(Dispatchers.IO) {
         val tempFile = createTempFileFromUri(uri) ?: return@withContext null
 
         return@withContext when (quality) {
-            "48kHz/24bit" -> audioEnhancer.enhanceAudio(tempFile.absolutePath, 48000, 24)
-            "96kHz/24bit" -> audioEnhancer.enhanceAudio(tempFile.absolutePath, 96000, 24)
-            "192kHz/24bit" -> audioEnhancer.enhanceAudio(tempFile.absolutePath, 192000, 24)
-            "AI Enhanced" -> audioEnhancer.aiEnhanceAudio(tempFile.absolutePath)
-            else -> audioEnhancer.enhanceAudio(tempFile.absolutePath, 48000, 16)
+            "48kHz/24bit" -> audioEnhancer.enhanceAudio(tempFile.absolutePath, 48000, 24, onProgress)
+            "96kHz/24bit" -> audioEnhancer.enhanceAudio(tempFile.absolutePath, 96000, 24, onProgress)
+            "192kHz/24bit" -> audioEnhancer.enhanceAudio(tempFile.absolutePath, 192000, 24, onProgress)
+            "AI Enhanced" -> audioEnhancer.aiEnhanceAudio(tempFile.absolutePath, onProgress)
+            else -> audioEnhancer.enhanceAudio(tempFile.absolutePath, 48000, 16, onProgress)
         }
     }
 
@@ -45,9 +50,7 @@ class UpscaleUseCase(
             val fileName = uri.lastPathSegment?.substringAfterLast("/") ?: "audio_file"
             val tempFile = File.createTempFile("upscale_", "_$fileName", context?.cacheDir)
             context?.contentResolver?.openInputStream(uri)?.use { input ->
-                tempFile.outputStream().use { output ->
-                    input.copyTo(output)
-                }
+                tempFile.outputStream().use { output -> input.copyTo(output) }
             }
             tempFile
         } catch (e: Exception) {

@@ -37,6 +37,9 @@ class AudioUpscaleViewModel(application: Application) : AndroidViewModel(applica
     private val _conversionHistory = MutableStateFlow<List<ConversionHistory>>(emptyList())
     val conversionHistory: StateFlow<List<ConversionHistory>> = _conversionHistory
 
+    private val _progress = MutableStateFlow(0)
+    val progress: StateFlow<Int> = _progress
+
     private val audioEnhancer = AudioEnhancer(application)
     private val upscaleUseCase = UpscaleUseCase(audioEnhancer)
 
@@ -65,12 +68,18 @@ class AudioUpscaleViewModel(application: Application) : AndroidViewModel(applica
     /** Starts the conversion in the background and updates state/history when done. */
     fun convertAudio() {
         val file = _uiState.value.selectedFile ?: return
+        _progress.value = 0
         _uiState.value = _uiState.value.copy(isConverting = true, errorMessage = null)
 
         viewModelScope.launch {
             val start = System.currentTimeMillis()
             try {
-                val result = upscaleUseCase.upscale(file.path, _uiState.value.selectedQuality)
+                val result = upscaleUseCase.upscale(
+                    file.path,
+                    _uiState.value.selectedQuality,
+                    onProgress = { _progress.value = it }
+                )
+                _progress.value = 100
                 val elapsed = System.currentTimeMillis() - start
 
                 _uiState.value = if (result != null) {
@@ -89,6 +98,7 @@ class AudioUpscaleViewModel(application: Application) : AndroidViewModel(applica
                     _uiState.value.copy(isConverting = false, errorMessage = "Conversion failed")
                 }
             } catch (e: Exception) {
+                _progress.value = 0
                 _uiState.value = _uiState.value.copy(
                     isConverting = false,
                     errorMessage = e.message ?: "Conversion failed"

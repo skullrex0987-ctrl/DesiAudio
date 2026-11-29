@@ -32,30 +32,41 @@ class AudioEnhancer(private val context: Context) {
         val channels: Int
     )
 
-    fun enhanceAudio(inputPath: String, targetSampleRate: Int, targetBits: Int): AudioFile? {
+    fun enhanceAudio(
+        inputPath: String,
+        targetSampleRate: Int,
+        targetBits: Int,
+        onProgress: (Int) -> Unit = {}
+    ): AudioFile? {
         val outputDir = context.getExternalFilesDir(null) ?: context.filesDir
         val outputFile = File(outputDir, "enhanced_${System.currentTimeMillis()}.wav")
 
-        val pcm = decodeToPcm(inputPath)
+        onProgress(5) // starting
+        val pcm = decodeToPcm(inputPath, onProgress)
         if (pcm.shorts.isEmpty()) {
             throw IllegalStateException("No audio samples could be decoded from this file")
         }
+        onProgress(75) // decoding done
         val resampled = resample(pcm, targetSampleRate)
+        onProgress(90) // resampling done
         writeWav(outputFile, resampled, targetSampleRate, targetBits)
+        onProgress(100) // finished
         Log.d(TAG, "Enhanced audio saved to ${outputFile.absolutePath}")
         return AudioFile(outputFile.name, outputFile.absolutePath, size = outputFile.length())
     }
 
-    fun aiEnhanceAudio(inputPath: String): AudioFile? =
-        enhanceAudio(inputPath, 96000, 24)
+    fun aiEnhanceAudio(inputPath: String, onProgress: (Int) -> Unit = {}): AudioFile? =
+        enhanceAudio(inputPath, 96000, 24, onProgress)
 
     // region decoding
 
-    private fun decodeToPcm(path: String): Pcm {
+    private fun decodeToPcm(path: String, onProgress: (Int) -> Unit): Pcm {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
             extractor.setDataSource(path)
+            val inputLength = File(path).length().coerceAtLeast(1)
+            var bytesRead = 0L
 
             var trackIndex = -1
             var mime = ""
@@ -100,6 +111,8 @@ class AudioEnhancer(private val context: Context) {
                         inBytes.clear()
                         val size = extractor.readSampleData(inBytes, 0)
                         if (size >= 0) {
+                            bytesRead += size
+                            onProgress((5 + (bytesRead * 65 / inputLength)).coerceIn(5, 70).toInt())
                             val inputBuffer = decoder.getInputBuffer(inIndex)
                             if (inputBuffer != null) {
                                 inputBuffer.clear()
