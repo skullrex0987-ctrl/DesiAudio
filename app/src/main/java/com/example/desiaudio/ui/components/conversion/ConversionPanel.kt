@@ -18,6 +18,7 @@ fun ConversionPanel(viewModel: AudioUpscaleViewModel, onPlayRequest: (String) ->
     val uiState by viewModel.uiState.collectAsState()
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let { viewModel.onFileSelected(it) }
+        // File picker hands us a content:// URI; the ViewModel copies it to cache.
     }
 
     Column(

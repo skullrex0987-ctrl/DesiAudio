@@ -96,19 +96,22 @@ class AudioEnhancer(private val context: Context) {
         var outputFormat: MediaFormat? = null
         var inputDone = false
         var endOfStream = false
-        val inBytes = ByteArray(65536)
+        val inBytes = ByteBuffer.allocateDirect(65536)
 
         while (!endOfStream) {
             // Feed input
             if (!inputDone) {
                 val inIndex = codec.dequeueInputBuffer(10_000)
                 if (inIndex >= 0) {
+                    inBytes.clear()
                     val size = extractor.readSampleData(inBytes, 0)
                     if (size >= 0) {
                         val inputBuffer = codec.getInputBuffer(inIndex)
                         if (inputBuffer != null) {
                             inputBuffer.clear()
-                            inputBuffer.put(inBytes, 0, size)
+                            inBytes.position(0)
+                            inBytes.limit(size)
+                            inputBuffer.put(inBytes)
                             codec.queueInputBuffer(inIndex, 0, size, extractor.sampleTime, 0)
                         }
                     } else {
@@ -129,7 +132,7 @@ class AudioEnhancer(private val context: Context) {
                     if (outBuf != null && info.size > 0) {
                         val shorts = ShortArray(info.size / 2)
                         outBuf.order(ByteOrder.LITTLE_ENDIAN)
-                        outBuf.get(shorts, 0, shorts.size)
+                        outBuf.asShortBuffer().get(shorts)
                         chunks.add(shorts)
                     }
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
@@ -186,7 +189,7 @@ class AudioEnhancer(private val context: Context) {
             for (c in 0 until pcm.channels) {
                 val s0 = pcm.shorts[idx0 * pcm.channels + c].toInt()
                 val s1 = pcm.shorts[idx1 * pcm.channels + c].toInt()
-                out[i * pcm.channels + c] = (s0 + ((s1 - s0) * frac)).toShort()
+                out[i * pcm.channels + c] = (s0 + ((s1 - s0) * frac).toInt()).toShort()
             }
         }
         return Pcm(out, targetRate, pcm.channels)

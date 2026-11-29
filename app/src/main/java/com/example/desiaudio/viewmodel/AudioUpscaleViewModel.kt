@@ -1,164 +1,25 @@
 package com.example.desiaudio.viewmodel
 
 import android.app.Application
-import android.content.ContentResolver
-import android.database.Cursor
+import android.content.Context
 import android.net.Uri
-import android.provider.MediaStore
-import androidx.compose.runtime.mutableStateOf
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.desiaudio.data.AudioEnhancer
 import com.example.desiaudio.data.AudioFile
 import com.example.desiaudio.data.ConversionHistory
 import com.example.desiaudio.domain.UpscaleUseCase
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
-class AudioUpscaleViewModel(application: Application) : AndroidViewModel(application) {
-
-    private val _uiState = MutableStateFlow(UiState())
-    val uiState: StateFlow<UiState> = _uiState
-
-    private val _audioFiles = MutableStateFlow<List<AudioFile>>(emptyList())
-    val audioFiles = _audioFiles
-
-    private val _conversionHistory = MutableStateFlow<List<ConversionHistory>>(emptyList())
-    val conversionHistory = _conversionHistory
-
-    var selectedFileUri: Uri? by mutableStateOf(null)
-        private set
-
-    var selectedFileName: String? by mutableStateOf(null)
-        private set
-
-    private var audioEnhancer: AudioEnhancer? = null
-    private var upscaleUseCase: UpscaleUseCase? = null
-
-    init {
-        // Initialize audio enhancer immediately in init block
-        audioEnhancer = AudioEnhancer(getApplication())
-        upscaleUseCase = UpscaleUseCase(audioEnhancer!!, getApplication())
-        
-        // Load audio files
-        loadAudioFiles()
-    }
-
-    fun selectFile(file: AudioFile) {
-        _uiState.value = _uiState.value.copy(selectedFile = file)
-    }
-
-    fun setFileUri(uri: Uri, fileName: String) {
-        selectedFileUri = uri
-        selectedFileName = fileName
-        _uiState.value = _uiState.value.copy(
-            selectedFile = AudioFile(fileName, uri.toString()),
-            errorMessage = null
-        )
-    }
-
-    fun setQuality(quality: String) {
-        _uiState.value = _uiState.value.copy(selectedQuality = quality)
-    }
-
-    private fun loadAudioFiles() {
-        viewModelScope.launch {
-            val files = mutableListOf<AudioFile>()
-            val contentResolver: ContentResolver = getApplication<Application>().contentResolver
-
-            val projection = arrayOf(
-                MediaStore.Audio.Media._ID,
-                MediaStore.Audio.Media.DISPLAY_NAME,
-                MediaStore.Audio.Media.DATA
-            )
-
-            val cursor: Cursor? = contentResolver.query(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                null,
-                null,
-                MediaStore.Audio.Media.DISPLAY_NAME + " ASC"
-            )
-
-            cursor?.use {
-                while (it.moveToNext()) {
-                    val name = it.getString(it.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME))
-                    val path = it.getString(it.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA))
-                    files.add(AudioFile(name, path))
-                }
-            }
-
-            _audioFiles.value = files
-        }
-    }
-
-    suspend fun convertAudio() {
-        val file = _uiState.value.selectedFile
-        val uri = selectedFileUri
-
-        if (file == null && uri == null) return
-
-        _uiState.value = _uiState.value.copy(
-            isConverting = true,
-            errorMessage = null
-        )
-
-        try {
-            val startTime = System.currentTimeMillis()
-            val result = if (uri != null) {
-                // Use URI-based conversion
-                upscaleUseCase?.upscaleFromUri(uri, _uiState.value.selectedQuality)
-            } else {
-                upscaleUseCase?.upscale(file.path, _uiState.value.selectedQuality)
-            }
-            val endTime = System.currentTimeMillis()
-
-            if (result != null) {
-                _uiState.value = _uiState.value.copy(
-                    convertedFile = result,
-                    isConverting = false
-                )
-
-                // Add to history
-                val historyItem = ConversionHistory(
-                    id = System.currentTimeMillis(),
-                    originalFileName = file?.name ?: selectedFileName ?: "Unknown",
-                    outputFileName = result.name,
-                    quality = _uiState.value.selectedQuality,
-                    timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date()),
-                    processingTimeMs = endTime - startTime
-                )
-
-                _conversionHistory.value = listOf(historyItem) + _conversionHistory.value
-            } else {
-                _uiState.value = _uiState.value.copy(
-                    isConverting = false,
-                    errorMessage = "Conversion failed"
-                )
-            }
-        } catch (e: Exception) {
-            _uiState.value = _uiState.value.copy(
-                isConverting = false,
-                errorMessage = e.message
-            )
-        }
-    }
-
-    fun loadHistory() {
-        viewModelScope.launch {
-            // History is in memory for now
-            _conversionHistory.value = emptyList()
-        }
-    }
-
-    fun playEnhanced(history: ConversionHistory) {
-        // Playback is handled by PlayerManager in MainActivity
-    }
-}
 
 data class UiState(
     val selectedFile: AudioFile? = null,
@@ -167,3 +28,98 @@ data class UiState(
     val convertedFile: AudioFile? = null,
     val errorMessage: String? = null
 )
+
+class AudioUpscaleViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val _uiState = MutableStateFlow(UiState())
+    val uiState: StateFlow<UiState> = _uiState
+
+    private val _conversionHistory = MutableStateFlow<List<ConversionHistory>>(emptyList())
+    val conversionHistory: StateFlow<List<ConversionHistory>> = _conversionHistory
+
+    private val audioEnhancer = AudioEnhancer(application)
+    private val upscaleUseCase = UpscaleUseCase(audioEnhancer)
+
+    /** Called when the user picks a file via the system file picker. */
+    fun onFileSelected(uri: Uri) {
+        viewModelScope.launch {
+            val context = getApplication<Application>()
+            val name = getFileName(context, uri) ?: "selected_audio"
+            val cached = withContext(Dispatchers.IO) { copyToCache(context, uri, name) }
+            if (cached != null) {
+                _uiState.value = _uiState.value.copy(
+                    selectedFile = AudioFile(name, cached.absolutePath, uri = uri, size = cached.length()),
+                    convertedFile = null,
+                    errorMessage = null
+                )
+            } else {
+                _uiState.value = _uiState.value.copy(errorMessage = "Could not read the selected file")
+            }
+        }
+    }
+
+    fun setQuality(quality: String) {
+        _uiState.value = _uiState.value.copy(selectedQuality = quality)
+    }
+
+    /** Starts the conversion in the background and updates state/history when done. */
+    fun convertAudio() {
+        val file = _uiState.value.selectedFile ?: return
+        _uiState.value = _uiState.value.copy(isConverting = true, errorMessage = null)
+
+        viewModelScope.launch {
+            val start = System.currentTimeMillis()
+            val result = upscaleUseCase.upscale(file.path, _uiState.value.selectedQuality)
+            val elapsed = System.currentTimeMillis() - start
+
+            if (result != null) {
+                _uiState.value = _uiState.value.copy(
+                    isConverting = false,
+                    convertedFile = result
+                )
+                val item = ConversionHistory(
+                    id = System.currentTimeMillis(),
+                    originalFileName = file.name,
+                    outputFileName = result.name,
+                    outputPath = result.path,
+                    quality = _uiState.value.selectedQuality,
+                    timestamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date()),
+                    processingTimeMs = elapsed
+                )
+                _conversionHistory.value = listOf(item) + _conversionHistory.value
+            } else {
+                _uiState.value = _uiState.value.copy(
+                    isConverting = false,
+                    errorMessage = "Conversion failed — unsupported format?"
+                )
+            }
+        }
+    }
+
+    private fun getFileName(context: Context, uri: Uri): String? {
+        var name: String? = null
+        if (uri.scheme == "content") {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) name = cursor.getString(idx)
+                }
+            }
+        }
+        if (name == null) {
+            val path = uri.path ?: return null
+            name = path.substringAfterLast('/')
+        }
+        return name
+    }
+
+    private fun copyToCache(context: Context, uri: Uri, name: String): File? = try {
+        val target = File(context.cacheDir, "input_${System.currentTimeMillis()}_$name")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(target).use { output -> input.copyTo(output) }
+        }
+        if (target.exists() && target.length() > 0) target else null
+    } catch (e: Exception) {
+        null
+    }
+}
