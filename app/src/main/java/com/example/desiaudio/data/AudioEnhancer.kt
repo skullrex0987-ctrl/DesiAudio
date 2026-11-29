@@ -76,13 +76,14 @@ class AudioEnhancer(private val context: Context) {
             extractor.selectTrack(trackIndex)
 
             val format = inputFormat!!
-            codec = try {
+            val decoder = try {
                 MediaCodec.createDecoderByType(mime)
             } catch (e: Exception) {
                 throw IllegalStateException("No decoder available for $mime on this device", e)
             }
-            codec.configure(format, null, null, 0)
-            codec.start()
+            codec = decoder
+            decoder.configure(format, null, null, 0)
+            decoder.start()
 
             val info = MediaCodec.BufferInfo()
             val chunks = ArrayList<ShortArray>()
@@ -94,28 +95,28 @@ class AudioEnhancer(private val context: Context) {
             while (!endOfStream) {
                 // Feed compressed input
                 if (!inputDone) {
-                    val inIndex = codec.dequeueInputBuffer(10_000)
+                    val inIndex = decoder.dequeueInputBuffer(10_000)
                     if (inIndex >= 0) {
                         inBytes.clear()
                         val size = extractor.readSampleData(inBytes, 0)
                         if (size >= 0) {
-                            val inputBuffer = codec.getInputBuffer(inIndex)
+                            val inputBuffer = decoder.getInputBuffer(inIndex)
                             if (inputBuffer != null) {
                                 inputBuffer.clear()
                                 inBytes.position(0)
                                 inBytes.limit(size)
                                 inputBuffer.put(inBytes)
-                                codec.queueInputBuffer(inIndex, 0, size, extractor.sampleTime, 0)
+                                decoder.queueInputBuffer(inIndex, 0, size, extractor.sampleTime, 0)
                             }
                         } else {
-                            codec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            decoder.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         }
                     }
                 }
 
                 // Drain decoded output
-                when (val outIndex = codec.dequeueOutputBuffer(info, 10_000)) {
+                when (val outIndex = decoder.dequeueOutputBuffer(info, 10_000)) {
                     MediaCodec.INFO_TRY_AGAIN_LATER -> {
                         if (inputDone) Thread.sleep(2)
                     }
@@ -125,10 +126,10 @@ class AudioEnhancer(private val context: Context) {
                     MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         // Correct API: no index argument. Passing the negative status code as an
                         // index here throws and was the reason every format failed.
-                        outputFormat = codec.outputFormat
+                        outputFormat = decoder.outputFormat
                     }
                     else -> {
-                        val outBuf = codec.getOutputBuffer(outIndex)
+                        val outBuf = decoder.getOutputBuffer(outIndex)
                         if (outBuf != null && info.size > 0) {
                             val shorts = ShortArray(info.size / 2)
                             outBuf.order(ByteOrder.LITTLE_ENDIAN)
@@ -138,7 +139,7 @@ class AudioEnhancer(private val context: Context) {
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
                             endOfStream = true
                         }
-                        codec.releaseOutputBuffer(outIndex, false)
+                        decoder.releaseOutputBuffer(outIndex, false)
                     }
                 }
             }
