@@ -1,184 +1,87 @@
 package com.example.desiaudio.ui.components.conversion
 
-import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.example.desiaudio.R
 import com.example.desiaudio.viewmodel.AudioUpscaleViewModel
-import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ConversionPanel(viewModel: AudioUpscaleViewModel) {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
+fun ConversionPanel(viewModel: AudioUpscaleViewModel, onPlayRequest: (String) -> Unit) {
     val uiState by viewModel.uiState.collectAsState()
-    
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        uri?.let { viewModel.onFileSelected(it) }
+    }
+
     Column(
         modifier = Modifier.padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Input Selection
-        Text(
-            text = "Select Low-Resolution Audio",
-            style = MaterialTheme.typography.titleMedium
-        )
-        
-        Spacer(modifier = Modifier.height(16.dp))
-        
-        InputButton(
-            text = "Choose File",
-            icon = Icons.Default.Upload,
-            onClick = {
-                // TODO: Launch file picker
-                viewModel.showFilePicker()
-            }
-        )
-        
-        Spacer(modifier = Modifier.height(16.dp))
-        
-        // Selected file display
-        if (uiState.selectedFile != null) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                elevation = CardDefaults.elevatedCardElevation()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = uiState.selectedFile!!.name,
-                        style = MaterialTheme.typography.bodyLarge
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Format: ${uiState.selectedFile!!.extension}",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+        Text("Select Audio File", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(16.dp))
+
+        OutlinedButton(
+            onClick = { launcher.launch("audio/*") },
+            modifier = Modifier.fillMaxWidth().height(56.dp)
+        ) {
+            Icon(Icons.Default.Upload, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Choose File")
+        }
+
+        uiState.selectedFile?.let { file ->
+            Spacer(Modifier.height(16.dp))
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(file.name, style = MaterialTheme.typography.bodyLarge)
                 }
             }
         }
+
+        Spacer(Modifier.height(24.dp))
+        Text("Quality Settings", style = MaterialTheme.typography.titleMedium)
         
-        Spacer(modifier = Modifier.height(24.dp))
-        
-        // Quality Selection
-        Text(
-            text = "Output Quality",
-            style = MaterialTheme.typography.titleMedium
-        )
-        
-        Spacer(modifier = Modifier.height(8.dp))
-        
-        QualitySelector(
-            selectedQuality = uiState.selectedQuality,
-            onSelect = { viewModel.setQuality(it) }
-        )
-        
-        Spacer(modifier = Modifier.height(32.dp))
-        
-        // Convert Button
-        ConvertButton(
-            isEnabled = uiState.selectedFile != null && uiState.audioEnhancer != null,
-            isConverting = uiState.isConverting,
-            onClick = {
-                coroutineScope.launch {
-                    viewModel.convertAudio()
-                }
+        val qualities = listOf("48kHz/24bit", "96kHz/24bit", "AI Enhanced")
+        Row(Modifier.padding(vertical = 8.dp)) {
+            qualities.forEach { quality ->
+                FilterChip(
+                    selected = uiState.selectedQuality == quality,
+                    onClick = { viewModel.setQuality(quality) },
+                    label = { Text(quality) },
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
             }
-        )
-        
-        Spacer(modifier = Modifier.height(16.dp))
-        
-        // Status
-        if (uiState.isConverting) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Enhancing audio...",
-                style = MaterialTheme.typography.bodyMedium
-            )
         }
-        
-        if (uiState.errorMessage != null) {
-            Text(
-                text = uiState.errorMessage,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodyMedium
-            )
-        }
-        
-        if (uiState.convertedFile != null) {
-            Text(
-                text = "✓ Converted: ${uiState.convertedFile.name}",
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.bodyMedium
-            )
-        }
-    }
-}
 
-@Composable
-fun InputButton(
-    text: String,
-    icon: Icons,
-    onClick: () -> Unit
-) {
-    OutlinedButton(
-        onClick = onClick,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(56.dp)
-    ) {
-        Icon(icon, contentDescription = null)
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(text)
-    }
-}
-
-@Composable
-fun QualitySelector(
-    selectedQuality: String,
-    onSelect: (String) -> Unit
-) {
-    val qualities = listOf("48kHz/24bit", "96kHz/24bit", "192kHz/24bit", "AI Enhanced")
-    
-    Column {
-        qualities.forEach { quality ->
-            FilterChip(
-                selected = selectedQuality == quality,
-                onClick = { onSelect(quality) },
-                label = { Text(quality) },
-                modifier = Modifier.padding(vertical = 4.dp)
-            )
+        Spacer(Modifier.height(32.dp))
+        Button(
+            onClick = { viewModel.convertAudio() },
+            enabled = uiState.selectedFile != null && !uiState.isConverting,
+            modifier = Modifier.fillMaxWidth().height(56.dp)
+        ) {
+            if (uiState.isConverting) {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp), color = MaterialTheme.colorScheme.onPrimary)
+            } else {
+                Text("Start Enhancement")
+            }
         }
-    }
-}
 
-@Composable
-fun ConvertButton(
-    isEnabled: Boolean,
-    isConverting: Boolean,
-    onClick: () -> Unit
-) {
-    Button(
-        onClick = onClick,
-        enabled = isEnabled,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(56.dp)
-    ) {
-        if (isConverting) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(24.dp),
-                color = MaterialTheme.colorScheme.onPrimary
-            )
-        } else {
-            Text("Convert to High-Res")
+        uiState.errorMessage?.let { msg ->
+            Text(msg, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 16.dp))
+        }
+
+        uiState.convertedFile?.let { result ->
+            Spacer(Modifier.height(24.dp))
+            Button(onClick = { onPlayRequest(result.path) }) {
+                Text("Play Enhanced Audio")
+            }
         }
     }
 }
