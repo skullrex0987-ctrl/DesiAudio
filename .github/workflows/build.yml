@@ -16,6 +16,8 @@ jobs:
           distribution: 'temurin'
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          version: 8.9
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon
         env:
