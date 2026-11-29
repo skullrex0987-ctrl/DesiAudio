@@ -7,18 +7,18 @@ import android.media.MediaFormat
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
-import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Converts low-resolution audio files to high-resolution (hi-res) WAV output.
+ * Converts any locally-decodable audio file (MP3, M4A/AAC, FLAC, OGG, WAV, AMR, Opus ...)
+ * into a high-resolution 24-bit WAV file.
  *
  * Pipeline (pure Android, no external native dependencies):
- *  1. Decode any supported audio container (MP3, AAC, OGG, FLAC, WAV, ...) to 16-bit PCM
- *     using MediaExtractor + MediaCodec.
- *  2. Resample to the target sample rate (48k / 96k / 192k) with linear interpolation.
- *  3. Expand to 24-bit PCM and write a standard WAV file.
+ *  1. MediaExtractor demuxes the container / reads the compressed audio track.
+ *  2. MediaCodec decodes it to 16-bit PCM.
+ *  3. Linear-interpolation resampler raises the sample rate to 48k / 96k / 192k.
+ *  4. A standard WAV writer emits 24-bit PCM.
  */
 class AudioEnhancer(private val context: Context) {
 
@@ -32,33 +32,20 @@ class AudioEnhancer(private val context: Context) {
         val channels: Int
     )
 
-    /**
-     * Convert [inputPath] to a hi-res WAV at [targetSampleRate] Hz, [targetBits] bit depth.
-     * Returns the output [AudioFile], or null on failure.
-     */
     fun enhanceAudio(inputPath: String, targetSampleRate: Int, targetBits: Int): AudioFile? {
         val outputDir = context.getExternalFilesDir(null) ?: context.filesDir
         val outputFile = File(outputDir, "enhanced_${System.currentTimeMillis()}.wav")
 
-        return try {
-            val pcm = decodeToPcm(inputPath)
-            val resampled = resample(pcm, targetSampleRate)
-            val written = writeWav(outputFile, resampled, targetSampleRate, targetBits)
-            if (written) {
-                Log.d(TAG, "Enhanced audio saved to ${outputFile.absolutePath}")
-                AudioFile(outputFile.name, outputFile.absolutePath, size = outputFile.length())
-            } else {
-                null
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error enhancing audio", e)
-            null
+        val pcm = decodeToPcm(inputPath)
+        if (pcm.shorts.isEmpty()) {
+            throw IllegalStateException("No audio samples could be decoded from this file")
         }
+        val resampled = resample(pcm, targetSampleRate)
+        writeWav(outputFile, resampled, targetSampleRate, targetBits)
+        Log.d(TAG, "Enhanced audio saved to ${outputFile.absolutePath}")
+        return AudioFile(outputFile.name, outputFile.absolutePath, size = outputFile.length())
     }
 
-    /**
-     * Highest-quality conversion available on device: 96 kHz / 24-bit.
-     */
     fun aiEnhanceAudio(inputPath: String): AudioFile? =
         enhanceAudio(inputPath, 96000, 24)
 
@@ -66,108 +53,118 @@ class AudioEnhancer(private val context: Context) {
 
     private fun decodeToPcm(path: String): Pcm {
         val extractor = MediaExtractor()
-        extractor.setDataSource(path)
+        var codec: MediaCodec? = null
+        try {
+            extractor.setDataSource(path)
 
-        var trackIndex = -1
-        var mime = ""
-        var inputFormat: MediaFormat? = null
-        for (i in 0 until extractor.trackCount) {
-            val format = extractor.getTrackFormat(i)
-            val trackMime = format.getString(MediaFormat.KEY_MIME) ?: ""
-            if (trackMime.startsWith("audio/")) {
-                trackIndex = i
-                mime = trackMime
-                inputFormat = format
-                break
+            var trackIndex = -1
+            var mime = ""
+            var inputFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val trackMime = format.getString(MediaFormat.KEY_MIME) ?: ""
+                if (trackMime.startsWith("audio/")) {
+                    trackIndex = i
+                    mime = trackMime
+                    inputFormat = format
+                    break
+                }
             }
-        }
-        if (trackIndex < 0) {
-            extractor.release()
-            throw IOException("No audio track found in $path")
-        }
-        extractor.selectTrack(trackIndex)
+            if (trackIndex < 0) {
+                throw IllegalStateException("No audio track found — unsupported format")
+            }
+            extractor.selectTrack(trackIndex)
 
-        val codec = MediaCodec.createDecoderByType(mime)
-        codec.configure(inputFormat, null, null, 0)
-        codec.start()
+            val format = inputFormat!!
+            codec = try {
+                MediaCodec.createDecoderByType(mime)
+            } catch (e: Exception) {
+                throw IllegalStateException("No decoder available for $mime on this device", e)
+            }
+            codec.configure(format, null, null, 0)
+            codec.start()
 
-        val info = MediaCodec.BufferInfo()
-        val chunks = ArrayList<ShortArray>()
-        var outputFormat: MediaFormat? = null
-        var inputDone = false
-        var endOfStream = false
-        val inBytes = ByteBuffer.allocateDirect(65536)
+            val info = MediaCodec.BufferInfo()
+            val chunks = ArrayList<ShortArray>()
+            var outputFormat: MediaFormat? = null
+            var inputDone = false
+            var endOfStream = false
+            val inBytes = ByteBuffer.allocateDirect(65536)
 
-        while (!endOfStream) {
-            // Feed input
-            if (!inputDone) {
-                val inIndex = codec.dequeueInputBuffer(10_000)
-                if (inIndex >= 0) {
-                    inBytes.clear()
-                    val size = extractor.readSampleData(inBytes, 0)
-                    if (size >= 0) {
-                        val inputBuffer = codec.getInputBuffer(inIndex)
-                        if (inputBuffer != null) {
-                            inputBuffer.clear()
-                            inBytes.position(0)
-                            inBytes.limit(size)
-                            inputBuffer.put(inBytes)
-                            codec.queueInputBuffer(inIndex, 0, size, extractor.sampleTime, 0)
+            while (!endOfStream) {
+                // Feed compressed input
+                if (!inputDone) {
+                    val inIndex = codec.dequeueInputBuffer(10_000)
+                    if (inIndex >= 0) {
+                        inBytes.clear()
+                        val size = extractor.readSampleData(inBytes, 0)
+                        if (size >= 0) {
+                            val inputBuffer = codec.getInputBuffer(inIndex)
+                            if (inputBuffer != null) {
+                                inputBuffer.clear()
+                                inBytes.position(0)
+                                inBytes.limit(size)
+                                inputBuffer.put(inBytes)
+                                codec.queueInputBuffer(inIndex, 0, size, extractor.sampleTime, 0)
+                            }
+                        } else {
+                            codec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
                         }
-                    } else {
-                        codec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                        inputDone = true
+                    }
+                }
+
+                // Drain decoded output
+                when (val outIndex = codec.dequeueOutputBuffer(info, 10_000)) {
+                    MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        if (inputDone) Thread.sleep(2)
+                    }
+                    MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> {
+                        // Buffers were reallocated; getOutputBuffer() picks them up automatically.
+                    }
+                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        // Correct API: no index argument. Passing the negative status code as an
+                        // index here throws and was the reason every format failed.
+                        outputFormat = codec.outputFormat
+                    }
+                    else -> {
+                        val outBuf = codec.getOutputBuffer(outIndex)
+                        if (outBuf != null && info.size > 0) {
+                            val shorts = ShortArray(info.size / 2)
+                            outBuf.order(ByteOrder.LITTLE_ENDIAN)
+                            outBuf.asShortBuffer().get(shorts)
+                            chunks.add(shorts)
+                        }
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                            endOfStream = true
+                        }
+                        codec.releaseOutputBuffer(outIndex, false)
                     }
                 }
             }
 
-            // Read output
-            val outIndex = codec.dequeueOutputBuffer(info, 10_000)
-            when {
-                outIndex >= 0 -> {
-                    if (outputFormat == null) {
-                        outputFormat = codec.getOutputFormat(outIndex)
-                    }
-                    val outBuf = codec.getOutputBuffer(outIndex)
-                    if (outBuf != null && info.size > 0) {
-                        val shorts = ShortArray(info.size / 2)
-                        outBuf.order(ByteOrder.LITTLE_ENDIAN)
-                        outBuf.asShortBuffer().get(shorts)
-                        chunks.add(shorts)
-                    }
-                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                        endOfStream = true
-                    }
-                    codec.releaseOutputBuffer(outIndex, false)
-                }
-                outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED ->
-                    outputFormat = codec.getOutputFormat(outIndex)
-                outIndex < 0 && inputDone && !endOfStream ->
-                    // Both buffers idle; give the codec a moment instead of hot-spinning.
-                    Thread.sleep(5)
+            val total = chunks.sumOf { it.size }
+            val pcmData = ShortArray(total)
+            var offset = 0
+            for (chunk in chunks) {
+                System.arraycopy(chunk, 0, pcmData, offset, chunk.size)
+                offset += chunk.size
             }
+
+            val sampleRate = outputFormat?.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                ?: format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            val channels = outputFormat?.getInteger(MediaFormat.KEY_CHANNEL_MASK)
+                ?.let { java.lang.Integer.bitCount(it) }
+                ?: format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+
+            return Pcm(pcmData, sampleRate, channels)
+        } finally {
+            codec?.let {
+                try { it.stop() } catch (_: Exception) {}
+                it.release()
+            }
+            extractor.release()
         }
-
-        codec.stop()
-        codec.release()
-        extractor.release()
-
-        val total = chunks.sumOf { it.size }
-        val pcmData = ShortArray(total)
-        var offset = 0
-        for (chunk in chunks) {
-            System.arraycopy(chunk, 0, pcmData, offset, chunk.size)
-            offset += chunk.size
-        }
-
-        val sampleRate = outputFormat?.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            ?: inputFormat?.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            ?: 44100
-        val channels = outputFormat?.getInteger(MediaFormat.KEY_CHANNEL_MASK)
-            ?.let { java.lang.Integer.bitCount(it) }
-            ?: 2
-
-        return Pcm(pcmData, sampleRate, channels)
     }
 
     // endregion
@@ -178,7 +175,7 @@ class AudioEnhancer(private val context: Context) {
         if (pcm.sampleRate == targetRate) return pcm
         val ratio = pcm.sampleRate.toDouble() / targetRate
         val inLen = pcm.shorts.size / pcm.channels
-        val outLen = ((inLen * ratio) + 0.5).toInt()
+        val outLen = maxOf(1, (inLen * ratio + 0.5).toInt())
         val out = ShortArray(outLen * pcm.channels)
 
         for (i in 0 until outLen) {
@@ -199,53 +196,44 @@ class AudioEnhancer(private val context: Context) {
 
     // region wav writing
 
-    private fun writeWav(file: File, pcm: Pcm, sampleRate: Int, targetBits: Int): Boolean {
+    private fun writeWav(file: File, pcm: Pcm, sampleRate: Int, targetBits: Int) {
         val channels = pcm.channels
         val bytesPerSample = if (targetBits >= 24) 3 else 2
         val frameCount = pcm.shorts.size / channels
         val dataSize = frameCount * channels * bytesPerSample
         val bitDepth = if (targetBits >= 24) 24 else 16
 
-        return try {
-            FileOutputStream(file).use { out ->
-                out.write("RIFF".toByteArray(Charsets.US_ASCII))
-                writeLeInt(out, 36 + dataSize)
-                out.write("WAVE".toByteArray(Charsets.US_ASCII))
+        FileOutputStream(file).use { out ->
+            out.write("RIFF".toByteArray(Charsets.US_ASCII))
+            writeLeInt(out, 36 + dataSize)
+            out.write("WAVE".toByteArray(Charsets.US_ASCII))
 
-                // fmt chunk
-                out.write("fmt ".toByteArray(Charsets.US_ASCII))
-                writeLeInt(out, 16)
-                writeLeShort(out, 1) // PCM
-                writeLeShort(out, channels)
-                writeLeInt(out, sampleRate)
-                writeLeInt(out, sampleRate * channels * bytesPerSample)
-                writeLeShort(out, channels * bytesPerSample)
-                writeLeShort(out, bitDepth)
+            out.write("fmt ".toByteArray(Charsets.US_ASCII))
+            writeLeInt(out, 16)
+            writeLeShort(out, 1) // PCM
+            writeLeShort(out, channels)
+            writeLeInt(out, sampleRate)
+            writeLeInt(out, sampleRate * channels * bytesPerSample)
+            writeLeShort(out, channels * bytesPerSample)
+            writeLeShort(out, bitDepth)
 
-                // data chunk
-                out.write("data".toByteArray(Charsets.US_ASCII))
-                writeLeInt(out, dataSize)
+            out.write("data".toByteArray(Charsets.US_ASCII))
+            writeLeInt(out, dataSize)
 
-                if (bitDepth == 24) {
-                    for (s in pcm.shorts) {
-                        // 16-bit -> 24-bit expansion
-                        val v = s.toInt() shl 8
-                        out.write(v and 0xFF)
-                        out.write((v shr 8) and 0xFF)
-                        out.write((v shr 16) and 0xFF)
-                    }
-                } else {
-                    for (s in pcm.shorts) {
-                        val v = s.toInt()
-                        out.write(v and 0xFF)
-                        out.write((v shr 8) and 0xFF)
-                    }
+            if (bitDepth == 24) {
+                for (s in pcm.shorts) {
+                    val v = s.toInt() shl 8
+                    out.write(v and 0xFF)
+                    out.write((v shr 8) and 0xFF)
+                    out.write((v shr 16) and 0xFF)
+                }
+            } else {
+                for (s in pcm.shorts) {
+                    val v = s.toInt()
+                    out.write(v and 0xFF)
+                    out.write((v shr 8) and 0xFF)
                 }
             }
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to write WAV", e)
-            false
         }
     }
 

@@ -69,28 +69,29 @@ class AudioUpscaleViewModel(application: Application) : AndroidViewModel(applica
 
         viewModelScope.launch {
             val start = System.currentTimeMillis()
-            val result = upscaleUseCase.upscale(file.path, _uiState.value.selectedQuality)
-            val elapsed = System.currentTimeMillis() - start
+            try {
+                val result = upscaleUseCase.upscale(file.path, _uiState.value.selectedQuality)
+                val elapsed = System.currentTimeMillis() - start
 
-            if (result != null) {
+                _uiState.value = if (result != null) {
+                    val item = ConversionHistory(
+                        id = System.currentTimeMillis(),
+                        originalFileName = file.name,
+                        outputFileName = result.name,
+                        outputPath = result.path,
+                        quality = _uiState.value.selectedQuality,
+                        timestamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date()),
+                        processingTimeMs = elapsed
+                    )
+                    _conversionHistory.value = listOf(item) + _conversionHistory.value
+                    _uiState.value.copy(isConverting = false, convertedFile = result, errorMessage = null)
+                } else {
+                    _uiState.value.copy(isConverting = false, errorMessage = "Conversion failed")
+                }
+            } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
                     isConverting = false,
-                    convertedFile = result
-                )
-                val item = ConversionHistory(
-                    id = System.currentTimeMillis(),
-                    originalFileName = file.name,
-                    outputFileName = result.name,
-                    outputPath = result.path,
-                    quality = _uiState.value.selectedQuality,
-                    timestamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date()),
-                    processingTimeMs = elapsed
-                )
-                _conversionHistory.value = listOf(item) + _conversionHistory.value
-            } else {
-                _uiState.value = _uiState.value.copy(
-                    isConverting = false,
-                    errorMessage = "Conversion failed — unsupported format?"
+                    errorMessage = e.message ?: "Conversion failed"
                 )
             }
         }
